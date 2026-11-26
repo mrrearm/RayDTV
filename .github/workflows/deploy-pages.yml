@@ -17,12 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
-    name: Pubblica sito web RayDTV
+  build:
+    name: Compila sito web RayDTV
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Checkout repository
@@ -57,6 +54,15 @@ jobs:
         with:
           path: dist
 
+  deploy:
+    name: Pubblica sito web RayDTV
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Pubblica su GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
