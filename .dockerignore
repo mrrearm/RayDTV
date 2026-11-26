@@ -1,0 +1,11 @@
+node_modules
+dist
+android
+release-apk
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

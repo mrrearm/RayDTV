@@ -24,7 +24,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 const PLAYLIST_SOURCE_URL =
   'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlists/playlist_italy.m3u8';
@@ -916,6 +916,10 @@ app.use('/api', (req, res, next) => {
     return;
   }
   next();
+});
+
+app.get('/healthz', (_req, res) => {
+  res.status(200).json({ status: 'ok' });
 });
 
 app.get('/api/channels', async (_req, res) => {
