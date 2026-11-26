@@ -31,7 +31,7 @@ const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
 </resources>
 `;
 
-// 2. Stile Android scuro con icone chiare nella status bar e fitsSystemWindows=true
+// 2. Stile Android scuro con icone chiare nella status bar e sfondo #0A0C10 dietro le barre di sistema
 const stylesXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
 
@@ -39,20 +39,22 @@ const stylesXml = `<?xml version="1.0" encoding="utf-8"?>
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
+        <item name="android:windowBackground">@color/statusBarBg</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
-        <item name="android:background">@null</item>
+        <item name="android:windowBackground">@color/statusBarBg</item>
         <item name="android:statusBarColor">@color/statusBarBg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:navigationBarColor">@color/navBarBg</item>
-        <item name="android:fitsSystemWindows">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <item name="android:windowBackground">@color/statusBarBg</item>
         <item name="android:statusBarColor">@color/statusBarBg</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
@@ -87,6 +89,94 @@ function patchAndroidManifest() {
     );
   }
   fs.writeFileSync(manifestPath, manifest, 'utf8');
+}
+
+// 4b. Configura MainActivity.java con bridge nativo per rotazione automatica in orizzontale
+// durante il fullscreen (anche se la rotazione automatica di Android è disattivata)
+function patchMainActivity() {
+  const mainActivityPath = path.join(
+    androidMainDir,
+    'java',
+    'it',
+    'raydtv',
+    'app',
+    'MainActivity.java'
+  );
+  if (!fs.existsSync(path.dirname(mainActivityPath))) {
+    fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });
+  }
+
+  const mainActivityJava = `package it.raydtv.app;
+
+import android.content.pm.ActivityInfo;
+import android.os.Bundle;
+import android.view.Window;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            WebView webView = this.bridge.getWebView();
+            webView.addJavascriptInterface(new RayDTVFullscreenBridge(), "RayDTVAndroid");
+        }
+    }
+
+    private class RayDTVFullscreenBridge {
+
+        @JavascriptInterface
+        public void enterFullscreenLandscape() {
+            runOnUiThread(() -> {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                Window window = getWindow();
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                    window,
+                    window.getDecorView()
+                );
+                if (controller != null) {
+                    controller.setSystemBarsBehavior(
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                    controller.hide(WindowInsetsCompat.Type.systemBars());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void exitFullscreenOrientation() {
+            runOnUiThread(() -> {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                Window window = getWindow();
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                    window,
+                    window.getDecorView()
+                );
+                if (controller != null) {
+                    controller.show(WindowInsetsCompat.Type.systemBars());
+                    controller.setAppearanceLightStatusBars(false);
+                    controller.setAppearanceLightNavigationBars(false);
+                }
+                ViewCompat.requestApplyInsets(window.getDecorView());
+            });
+        }
+    }
+}
+`;
+
+  fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf8');
+  console.log('MainActivity.java aggiornato con rotazione automatica landscape in fullscreen.');
 }
 
 // 5. Generazione icone TV RayDTV (legacy + adaptive) e splash screen scuro
@@ -215,5 +305,6 @@ print("Icone TV e splash screen RayDTV generati con successo.")
 }
 
 patchAndroidManifest();
+patchMainActivity();
 applyAndroidIcons();
-console.log('Configurazione Android RayDTV completata (icona TV, tema scuro e streaming abilitato).');
+console.log('Configurazione Android RayDTV completata (icona TV, status bar, rotazione landscape e streaming abilitato).');

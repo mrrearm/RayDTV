@@ -25,6 +25,10 @@ import {
   getLiveProgramState,
   isSafeHttpUrl,
 } from '../utils/epgHelpers';
+import {
+  enterFullscreenLandscapeMode,
+  exitFullscreenLandscapeMode,
+} from '../utils/mobileStatusBar';
 import standbyBackdrop from '../assets/images/broadcast_standby_backdrop_1795708949843.jpg';
 
 interface VideoPlayerProps {
@@ -120,6 +124,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [qualities, setQualities] = useState<QualityOption[]>([]);
@@ -584,14 +589,47 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.muted = isMuted;
   }, [volume, isMuted]);
 
-  // Fullscreen listener
+  // Fullscreen listener (syncs landscape lock and system bars on enter/exit, including Back/ESC)
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const fsEl =
+        document.fullscreenElement ??
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement ??
+        null;
+      const active = Boolean(fsEl);
+      setIsFullscreen(active);
+      if (active) {
+        void enterFullscreenLandscapeMode();
+      } else {
+        setIsPseudoFullscreen(false);
+        void exitFullscreenLandscapeMode();
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
   }, []);
+
+  // Ensure orientation & system bars are always restored if the player unmounts while fullscreen
+  useEffect(() => {
+    return () => {
+      void exitFullscreenLandscapeMode();
+    };
+  }, []);
+
+  // Lock page scroll during pseudo-fullscreen fallback
+  useEffect(() => {
+    if (!isPseudoFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isPseudoFullscreen]);
 
   const revealControlsTemporarily = useCallback(() => {
     setShowControls(true);
@@ -627,18 +665,76 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
-    const el = containerRef.current;
+    const el = containerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    const video = videoRef.current as
+      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+      | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
     if (!el) return;
+
+    const nativeFsActive = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+
+    if (nativeFsActive || isPseudoFullscreen) {
+      if (nativeFsActive) {
+        try {
+          if (document.exitFullscreen) {
+            await document.exitFullscreen();
+          } else if (doc.webkitExitFullscreen) {
+            await doc.webkitExitFullscreen();
+          }
+        } catch {
+          // ignore exit failure
+        }
+      }
+      setIsPseudoFullscreen(false);
+      setIsFullscreen(false);
+      await exitFullscreenLandscapeMode();
+      return;
+    }
+
+    // Enter fullscreen and immediately force landscape orientation on mobile/Android APK
+    let enteredNative = false;
     try {
-      if (!document.fullscreenElement) {
+      if (el.requestFullscreen) {
         await el.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
+        enteredNative = true;
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        enteredNative = true;
       }
     } catch {
-      // ignore fullscreen denial
+      enteredNative = false;
     }
-  }, []);
+
+    if (enteredNative) {
+      setIsFullscreen(true);
+      await enterFullscreenLandscapeMode();
+      return;
+    }
+
+    // iOS Safari fallback (supports native video fullscreen when container fullscreen is unavailable)
+    if (
+      video?.webkitEnterFullscreen &&
+      !(window as Window & { RayDTVAndroid?: unknown }).RayDTVAndroid
+    ) {
+      try {
+        video.webkitEnterFullscreen();
+        return;
+      } catch {
+        // fall through to pseudo-fullscreen
+      }
+    }
+
+    // Seamless full-viewport fallback + forced Android landscape orientation
+    setIsPseudoFullscreen(true);
+    setIsFullscreen(true);
+    await enterFullscreenLandscapeMode();
+  }, [isPseudoFullscreen]);
 
   const togglePiP = useCallback(async () => {
     const video = videoRef.current;
@@ -724,11 +820,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         toggleMute();
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
+      } else if (e.key === 'Escape' && isPseudoFullscreen) {
+        void toggleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlayPause, toggleMute, toggleFullscreen]);
+  }, [togglePlayPause, toggleMute, toggleFullscreen, isPseudoFullscreen]);
 
   const { now: currentProgram, progress } = getLiveProgramState(epg, nowMs);
   const safeOfficialUrl = isSafeHttpUrl(channel.officialUrl) ? channel.officialUrl : '';
@@ -737,12 +835,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     <div
       ref={containerRef}
       onMouseMove={revealControlsTemporarily}
+      onTouchStart={revealControlsTemporarily}
       onMouseLeave={() => {
         if (status === 'playing' && !showSettingsMenu) {
           setShowControls(false);
         }
       }}
-      className="group relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080B]"
+      className={
+        isPseudoFullscreen
+          ? 'group fixed inset-0 z-[100] h-[100dvh] w-[100vw] overflow-hidden bg-black'
+          : 'group relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080B]'
+      }
     >
       {/* Subtle Broadcast Studio Backdrop while loading or in standby */}
       <img

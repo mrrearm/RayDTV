@@ -21,7 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenRemote,
 }) => {
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#0A0C10]/95 backdrop-blur-md">
+    <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#0A0C10]/95 pt-[var(--safe-area-inset-top,env(safe-area-inset-top,0px))] backdrop-blur-md">
       <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
         {/* Zone 1: Single-line Brand Wordmark with TV Icon */}
         <button

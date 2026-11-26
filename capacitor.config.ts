@@ -15,7 +15,7 @@ const config: CapacitorConfig = {
   plugins: {
     SystemBars: {
       insetsHandling: 'css',
-      initialViewportFitValueHint: 'cover',
+      initialViewportFitValueHint: 'auto',
       style: 'DARK',
       hidden: false,
     },
