@@ -34,7 +34,8 @@ const CHANNELS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const EPG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 const MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
-const PROXY_TIMEOUT_MS = 10_000;
+const PROXY_TIMEOUT_MS = 15_000;
+const DNS_VALIDATION_CACHE_TTL_MS = 60_000;
 
 // Trusted broadcast CDN suffixes for HLS variant/segment redirects
 const TRUSTED_CDN_SUFFIXES = [
@@ -178,6 +179,8 @@ function isAllowedStreamHost(hostname: string): boolean {
   return TRUSTED_CDN_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
+const validatedHostDnsCache = new Map<string, number>();
+
 async function validateOutboundStreamUrl(rawUrl: string): Promise<URL> {
   if (!rawUrl || rawUrl.length > 2048) {
     throw new Error('Invalid stream URL length');
@@ -206,6 +209,11 @@ async function validateOutboundStreamUrl(rawUrl: string): Promise<URL> {
     return parsed;
   }
 
+  const cachedExpiry = validatedHostDnsCache.get(hostname);
+  if (cachedExpiry && cachedExpiry > Date.now()) {
+    return parsed;
+  }
+
   const records = await dns.lookup(hostname, { all: true });
   if (!records || records.length === 0) {
     throw new Error('Unable to resolve stream host');
@@ -215,6 +223,7 @@ async function validateOutboundStreamUrl(rawUrl: string): Promise<URL> {
       throw new Error('Resolved private IP target blocked');
     }
   }
+  validatedHostDnsCache.set(hostname, Date.now() + DNS_VALIDATION_CACHE_TTL_MS);
   return parsed;
 }
 

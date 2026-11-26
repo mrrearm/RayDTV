@@ -136,7 +136,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const fallbackAttemptRef = useRef<{
     channelId: string;
     triedModes: Set<string>;
-  }>({ channelId: '', triedModes: new Set() });
+    dashAutoReloads: number;
+  }>({ channelId: '', triedModes: new Set(), dashAutoReloads: 0 });
 
   // Reset UI & failover tracker when switching channel
   useEffect(() => {
@@ -156,6 +157,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     fallbackAttemptRef.current = {
       channelId: channel.id,
       triedModes: new Set(),
+      dashAutoReloads: 0,
     };
   }, [channel.id, channel.sources, hasProxy]);
 
@@ -218,6 +220,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         } catch {
           // ignore destroy cleanup errors
         }
+      }
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // ignore media element reset errors
       }
     };
 
@@ -315,23 +324,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             ],
             abr: { enabled: true },
             streaming: {
-              bufferingGoal: 20,
-              rebufferingGoal: 2,
+              bufferingGoal: 18,
+              rebufferingGoal: 1.5,
+              stallEnabled: true,
+              stallThreshold: 1.5,
+              stallSkip: 0.25,
               retryParameters: {
-                maxAttempts: 3,
-                baseDelay: 500,
-                backoffFactor: 2,
+                maxAttempts: 4,
+                baseDelay: 400,
+                backoffFactor: 1.8,
                 fuzzFactor: 0.3,
-                timeout: 12000,
+                timeout: 18000,
               },
             },
             manifest: {
+              defaultPresentationDelay: 12,
               retryParameters: {
-                maxAttempts: 3,
-                baseDelay: 500,
-                backoffFactor: 2,
+                maxAttempts: 4,
+                baseDelay: 400,
+                backoffFactor: 1.8,
                 fuzzFactor: 0.3,
-                timeout: 12000,
+                timeout: 25000,
               },
             },
           });
@@ -456,15 +469,71 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             );
           };
 
+          let startupNudgeTimer: number | null = null;
+          let startupReloadTimer: number | null = null;
+          let hasStartedPlaying = false;
+
+          const clearStartupWatchdogs = () => {
+            if (startupNudgeTimer !== null) {
+              window.clearTimeout(startupNudgeTimer);
+              startupNudgeTimer = null;
+            }
+            if (startupReloadTimer !== null) {
+              window.clearTimeout(startupReloadTimer);
+              startupReloadTimer = null;
+            }
+          };
+
+          const onDashTimeUpdate = () => {
+            if (video.currentTime > 0 && video.readyState >= 3) {
+              hasStartedPlaying = true;
+              clearStartupWatchdogs();
+            }
+          };
+          video.addEventListener('timeupdate', onDashTimeUpdate);
+
           player.addEventListener('adaptation', onAdaptation);
           player.addEventListener('variantchanged', onAdaptation);
           player.addEventListener('error', onShakaError);
 
           await player.load(activeSource.url);
-          if (cancelled) return;
+          if (cancelled) {
+            video.removeEventListener('timeupdate', onDashTimeUpdate);
+            return;
+          }
 
           enforceItalianAudio();
           tryAutoplay();
+
+          // Watchdog 1: if live DASH buffer stalls at initial frame after 6s, nudge to safe live edge
+          startupNudgeTimer = window.setTimeout(() => {
+            if (cancelled || hasStartedPlaying) return;
+            try {
+              const range = player.seekRange();
+              if (range.end > range.start + 4) {
+                video.currentTime = Math.max(range.start, range.end - 11);
+              }
+              tryAutoplay();
+            } catch {
+              // ignore nudge failure
+            }
+          }, 6000);
+
+          // Watchdog 2: if still frozen after 12s, automatically reload the DASH session once
+          startupReloadTimer = window.setTimeout(() => {
+            if (cancelled || hasStartedPlaying) return;
+            if (fallbackAttemptRef.current.dashAutoReloads < 2) {
+              fallbackAttemptRef.current.dashAutoReloads += 1;
+              setRetryNonce((n) => n + 1);
+            }
+          }, 12000);
+
+          // Store cleanup callback on ref-local closure via video listener cleanup below
+          const prevCleanup = () => {
+            clearStartupWatchdogs();
+            video.removeEventListener('timeupdate', onDashTimeUpdate);
+          };
+          player.addEventListener('unloading', prevCleanup);
         } catch {
           if (cancelled) return;
           attemptAutomaticRecovery(
