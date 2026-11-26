@@ -87,6 +87,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const shakaRef = useRef<shaka.Player | null>(null);
+  const cleanupChainRef = useRef<Promise<void>>(Promise.resolve());
   const hideControlsTimerRef = useRef<number | null>(null);
 
   const hasProxy = proxyBaseUrl !== null;
@@ -207,27 +208,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     let cancelled = false;
 
-    const cleanupEngines = async () => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-      if (shakaRef.current) {
-        const prev = shakaRef.current;
-        shakaRef.current = null;
-        try {
-          await prev.destroy();
-        } catch {
-          // ignore destroy cleanup errors
+    const cleanupEngines = () => {
+      const nextCleanup = cleanupChainRef.current.then(async () => {
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
         }
-      }
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {
-        // ignore media element reset errors
-      }
+        if (shakaRef.current) {
+          const prev = shakaRef.current;
+          shakaRef.current = null;
+          try {
+            await prev.destroy();
+          } catch {
+            // ignore destroy cleanup errors
+          }
+        }
+        try {
+          if (video.mediaKeys && typeof video.setMediaKeys === 'function') {
+            await video.setMediaKeys(null);
+          }
+        } catch {
+          // ignore EME MediaKeys detach errors
+        }
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch {
+          // ignore media element reset errors
+        }
+      });
+      cleanupChainRef.current = nextCleanup.catch(() => {});
+      return cleanupChainRef.current;
     };
 
     setStatus('loading');
