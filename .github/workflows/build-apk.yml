@@ -1,0 +1,82 @@
+name: Build RayDTV Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Genera RayDTV APK Android (Debug)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accetta licenze Android SDK preinstallato
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            { yes || true; } | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Assicura Pillow per generazione icone TV Android
+        run: |
+          if ! python3 -c "import PIL" 2>/dev/null; then
+            sudo apt-get update && sudo apt-get install -y python3-pil || true
+          fi
+
+      - name: Installa dipendenze
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Compila app web RayDTV (Vite)
+        env:
+          VITE_BASE_PATH: './'
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
+        run: npm run build
+
+      - name: Genera e sincronizza progetto Android Capacitor con icona TV e status bar scura
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/configure-android.mjs
+
+      - name: Costruisci RayDTV.apk con Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Rinomina APK pronto per il download
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/RayDTV.apk
+
+      - name: Carica RayDTV.apk negli Artifact di GitHub
+        uses: actions/upload-artifact@v4
+        with:
+          name: RayDTV-APK
+          path: release-apk/RayDTV.apk
+          retention-days: 30

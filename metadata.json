@@ -1,0 +1,6 @@
+{
+  "name": "RayDTV",
+  "description": "Guarda in diretta tutti i canali TV italiani in chiaro, RSI LA 1 e RSI LA 2 con Shaka ClearKey (audio italiano), telecomando LCN e Guida TV EPG.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
