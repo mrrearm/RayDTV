@@ -28,6 +28,7 @@ import {
 import {
   enterFullscreenLandscapeMode,
   exitFullscreenLandscapeMode,
+  isNativeAndroidFullscreenBridgeAvailable,
 } from '../utils/mobileStatusBar';
 import standbyBackdrop from '../assets/images/broadcast_standby_backdrop_1795708949843.jpg';
 
@@ -687,11 +688,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         void exitFullscreenLandscapeMode();
       }
     };
+    const onNativeBackExit = () => {
+      setIsPseudoFullscreen(false);
+      setIsFullscreen(false);
+      void exitFullscreenLandscapeMode();
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('raydtv-exit-fullscreen', onNativeBackExit);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('raydtv-exit-fullscreen', onNativeBackExit);
     };
   }, []);
 
@@ -778,11 +786,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    // Enter fullscreen and immediately force landscape orientation on mobile/Android APK
+    // In APK Android (Capacitor): evita HTML5 requestFullscreen() sulla WebView perché
+    // Capacitor BridgeWebChromeClient chiude il customView e Chromium può bloccare il toast
+    // "Scorri dall'alto per uscire dallo schermo intero". Usiamo full-viewport + bridge nativo.
+    if (isNativeAndroidFullscreenBridgeAvailable()) {
+      setIsPseudoFullscreen(true);
+      setIsFullscreen(true);
+      await enterFullscreenLandscapeMode();
+      return;
+    }
+
+    // Web browser (Desktop / Chrome Android): entra in fullscreen nativo;
+    // il lock landscape viene avviato UNA sola volta dal listener fullscreenchange.
     let enteredNative = false;
     try {
       if (el.requestFullscreen) {
-        await el.requestFullscreen();
+        try {
+          await el.requestFullscreen({ navigationUI: 'hide' });
+        } catch {
+          await el.requestFullscreen();
+        }
         enteredNative = true;
       } else if (el.webkitRequestFullscreen) {
         await el.webkitRequestFullscreen();
@@ -794,15 +817,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     if (enteredNative) {
       setIsFullscreen(true);
-      await enterFullscreenLandscapeMode();
       return;
     }
 
     // iOS Safari fallback (supports native video fullscreen when container fullscreen is unavailable)
-    if (
-      video?.webkitEnterFullscreen &&
-      !(window as Window & { RayDTVAndroid?: unknown }).RayDTVAndroid
-    ) {
+    if (video?.webkitEnterFullscreen) {
       try {
         video.webkitEnterFullscreen();
         return;
@@ -811,7 +830,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }
 
-    // Seamless full-viewport fallback + forced Android landscape orientation
+    // Seamless full-viewport fallback
     setIsPseudoFullscreen(true);
     setIsFullscreen(true);
     await enterFullscreenLandscapeMode();

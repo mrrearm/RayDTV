@@ -15,6 +15,22 @@ type LockableScreenOrientation = ScreenOrientation & {
   unlock?: () => void;
 };
 
+let landscapeLockActive = false;
+let orientationLockTimer: number | null = null;
+
+function getAndroidBridge(): RayDTVAndroidBridge | undefined {
+  return typeof window !== 'undefined'
+    ? (window as WindowWithRayDTVAndroid).RayDTVAndroid
+    : undefined;
+}
+
+/**
+ * Rileva se l'app è in esecuzione dentro l'APK Android nativo (Capacitor + MainActivity bridge).
+ */
+export function isNativeAndroidFullscreenBridgeAvailable(): boolean {
+  return Boolean(getAndroidBridge()?.enterFullscreenLandscape) || Capacitor.isNativePlatform();
+}
+
 /**
  * Configura le barre di sistema native su Android/iOS quando l'app viene
  * eseguita come APK Capacitor, impedendo all'header di sovrapporsi
@@ -45,20 +61,34 @@ export async function configureMobileStatusBar(): Promise<void> {
  * Forza l'orientamento orizzontale (landscape) e nasconde le barre di sistema
  * quando il player entra in modalità schermo intero, anche con rotazione
  * automatica disattivata sullo smartphone.
+ *
+ * Idempotente: evita chiamate doppie che su Chrome Android bloccano il banner
+ * di sistema "Scorri dall'alto per uscire dallo schermo intero".
  */
 export async function enterFullscreenLandscapeMode(): Promise<void> {
-  const androidBridge =
-    typeof window !== 'undefined'
-      ? (window as WindowWithRayDTVAndroid).RayDTVAndroid
-      : undefined;
+  if (landscapeLockActive) {
+    return;
+  }
+  landscapeLockActive = true;
 
+  if (orientationLockTimer !== null) {
+    window.clearTimeout(orientationLockTimer);
+    orientationLockTimer = null;
+  }
+
+  const androidBridge = getAndroidBridge();
+
+  // In APK Android usiamo esclusivamente il bridge nativo MainActivity (niente doppio lock WebView)
   if (androidBridge?.enterFullscreenLandscape) {
     try {
       androidBridge.enterFullscreenLandscape();
     } catch {
       // ignore native bridge error
     }
-  } else if (Capacitor.isNativePlatform()) {
+    return;
+  }
+
+  if (Capacitor.isNativePlatform()) {
     try {
       await SystemBars.hide();
     } catch {
@@ -66,16 +96,25 @@ export async function enterFullscreenLandscapeMode(): Promise<void> {
     }
   }
 
-  try {
-    const orientation = window.screen?.orientation as
-      | LockableScreenOrientation
-      | undefined;
-    if (orientation?.lock) {
-      await orientation.lock('landscape');
+  // Sui browser mobile (es. Chrome Android), ritardiamo leggermente orientation.lock
+  // così il browser completa la transizione fullscreen e avvia correttamente il timer
+  // di scomparsa automatica del banner "Scorri dall'alto per uscire".
+  orientationLockTimer = window.setTimeout(() => {
+    orientationLockTimer = null;
+    if (!landscapeLockActive) return;
+    try {
+      const orientation = window.screen?.orientation as
+        | LockableScreenOrientation
+        | undefined;
+      if (orientation?.lock && !orientation.type?.startsWith('landscape')) {
+        void orientation.lock('landscape').catch(() => {
+          // Desktop browsers or unsupported mobile browsers may reject orientation.lock
+        });
+      }
+    } catch {
+      // ignore orientation lock failure
     }
-  } catch {
-    // Desktop browsers or unsupported mobile browsers may reject orientation.lock
-  }
+  }, 220);
 }
 
 /**
@@ -83,24 +122,38 @@ export async function enterFullscreenLandscapeMode(): Promise<void> {
  * all'uscita dallo schermo intero.
  */
 export async function exitFullscreenLandscapeMode(): Promise<void> {
-  const androidBridge =
-    typeof window !== 'undefined'
-      ? (window as WindowWithRayDTVAndroid).RayDTVAndroid
-      : undefined;
+  if (orientationLockTimer !== null) {
+    window.clearTimeout(orientationLockTimer);
+    orientationLockTimer = null;
+  }
+
+  const wasActive = landscapeLockActive;
+  landscapeLockActive = false;
+
+  const androidBridge = getAndroidBridge();
 
   if (androidBridge?.exitFullscreenOrientation) {
-    try {
-      androidBridge.exitFullscreenOrientation();
-    } catch {
-      // ignore native bridge error
+    if (wasActive) {
+      try {
+        androidBridge.exitFullscreenOrientation();
+      } catch {
+        // ignore native bridge error
+      }
     }
-  } else if (Capacitor.isNativePlatform()) {
+    return;
+  }
+
+  if (Capacitor.isNativePlatform()) {
     try {
       await SystemBars.show();
       await SystemBars.setStyle({ style: SystemBarsStyle.Dark });
     } catch {
       // ignore SystemBars error
     }
+  }
+
+  if (!wasActive) {
+    return;
   }
 
   try {

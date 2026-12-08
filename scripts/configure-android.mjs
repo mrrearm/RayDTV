@@ -109,11 +109,13 @@ function patchMainActivity() {
   const mainActivityJava = `package it.raydtv.app;
 
 import android.content.pm.ActivityInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -121,6 +123,9 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+
+    private volatile boolean isFullscreenActive = false;
+    private OnBackPressedCallback fullscreenBackCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -130,6 +135,54 @@ public class MainActivity extends BridgeActivity {
             WebView webView = this.bridge.getWebView();
             webView.addJavascriptInterface(new RayDTVFullscreenBridge(), "RayDTVAndroid");
         }
+
+        fullscreenBackCallback = new OnBackPressedCallback(false) {
+            @Override
+            public void handleOnBackPressed() {
+                exitFullscreenInternal(true);
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, fullscreenBackCallback);
+    }
+
+    private void exitFullscreenInternal(boolean notifyWeb) {
+        runOnUiThread(() -> {
+            if (!isFullscreenActive) {
+                return;
+            }
+            isFullscreenActive = false;
+            if (fullscreenBackCallback != null) {
+                fullscreenBackCallback.setEnabled(false);
+            }
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            Window window = getWindow();
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                window.setAttributes(lp);
+            }
+            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                window,
+                window.getDecorView()
+            );
+            if (controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars());
+                controller.setAppearanceLightStatusBars(false);
+                controller.setAppearanceLightNavigationBars(false);
+            }
+            ViewCompat.requestApplyInsets(window.getDecorView());
+
+            if (notifyWeb && this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge
+                    .getWebView()
+                    .evaluateJavascript(
+                        "window.dispatchEvent(new Event('raydtv-exit-fullscreen'));",
+                        null
+                    );
+            }
+        });
     }
 
     private class RayDTVFullscreenBridge {
@@ -137,9 +190,22 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void enterFullscreenLandscape() {
             runOnUiThread(() -> {
+                if (isFullscreenActive) {
+                    return;
+                }
+                isFullscreenActive = true;
+                if (fullscreenBackCallback != null) {
+                    fullscreenBackCallback.setEnabled(true);
+                }
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 Window window = getWindow();
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    WindowManager.LayoutParams lp = window.getAttributes();
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    window.setAttributes(lp);
+                }
                 WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
                     window,
                     window.getDecorView()
@@ -155,21 +221,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void exitFullscreenOrientation() {
-            runOnUiThread(() -> {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                Window window = getWindow();
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
-                    window,
-                    window.getDecorView()
-                );
-                if (controller != null) {
-                    controller.show(WindowInsetsCompat.Type.systemBars());
-                    controller.setAppearanceLightStatusBars(false);
-                    controller.setAppearanceLightNavigationBars(false);
-                }
-                ViewCompat.requestApplyInsets(window.getDecorView());
-            });
+            exitFullscreenInternal(false);
         }
     }
 }
