@@ -127,6 +127,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [volume, setVolume] = useState(0.85);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const userMutedRef = useRef(false);
+  const autoMutedRef = useRef(false);
   const [showControls, setShowControls] = useState(true);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [qualities, setQualities] = useState<QualityOption[]>([]);
@@ -265,13 +267,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.addEventListener('waiting', handleWaiting);
 
     const tryAutoplay = () => {
+      // Se l'utente non ha silenziato manualmente, tenta sempre l'avvio con audio attivo
+      if (!userMutedRef.current) {
+        video.muted = false;
+      }
       video
         .play()
         .then(() => {
-          if (!cancelled) setStatus('playing');
+          if (cancelled) return;
+          if (!userMutedRef.current) {
+            autoMutedRef.current = false;
+            setIsMuted(false);
+          }
+          setStatus('playing');
         })
         .catch(() => {
           if (cancelled) return;
+          // Se il browser blocca l'autoplay sonoro prima della prima interazione,
+          // avvia subito il video in mute e riattiva l'audio automaticamente al primo tocco
+          autoMutedRef.current = true;
           video.muted = true;
           setIsMuted(true);
           video
@@ -671,6 +685,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.muted = isMuted;
   }, [volume, isMuted]);
 
+  // Se il browser ha forzato il mute iniziale per policy autoplay, riattiva l'audio
+  // automaticamente alla primissima interazione dell'utente ovunque nella pagina
+  useEffect(() => {
+    if (!isMuted || !autoMutedRef.current || userMutedRef.current) return;
+
+    const unlockAudioOnFirstGesture = () => {
+      const video = videoRef.current;
+      if (!video || userMutedRef.current) return;
+      autoMutedRef.current = false;
+      video.muted = false;
+      setIsMuted(false);
+      if (video.paused) {
+        video.play().catch(() => {});
+      }
+    };
+
+    window.addEventListener('pointerdown', unlockAudioOnFirstGesture, {
+      capture: true,
+      once: true,
+    });
+    window.addEventListener('touchstart', unlockAudioOnFirstGesture, {
+      capture: true,
+      once: true,
+    });
+    window.addEventListener('keydown', unlockAudioOnFirstGesture, {
+      capture: true,
+      once: true,
+    });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudioOnFirstGesture, true);
+      window.removeEventListener('touchstart', unlockAudioOnFirstGesture, true);
+      window.removeEventListener('keydown', unlockAudioOnFirstGesture, true);
+    };
+  }, [isMuted]);
+
   // Fullscreen listener (syncs landscape lock and system bars on enter/exit, including Back/ESC)
   useEffect(() => {
     const onFsChange = () => {
@@ -742,7 +791,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const togglePlayPause = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    if (autoMutedRef.current && video.muted && !video.paused) {
+      autoMutedRef.current = false;
+      userMutedRef.current = false;
+      video.muted = false;
+      setIsMuted(false);
+      return;
+    }
     if (video.paused) {
+      if (!userMutedRef.current) {
+        autoMutedRef.current = false;
+        video.muted = false;
+        setIsMuted(false);
+      }
       video.play().catch(() => {});
     } else {
       video.pause();
@@ -750,7 +811,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const toggleMute = useCallback(() => {
-    setIsMuted((prev) => !prev);
+    setIsMuted((prev) => {
+      const next = !prev;
+      autoMutedRef.current = false;
+      userMutedRef.current = next;
+      const video = videoRef.current;
+      if (video) {
+        video.muted = next;
+        if (!next && video.paused) {
+          video.play().catch(() => {});
+        }
+      }
+      return next;
+    });
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
@@ -796,16 +869,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    // Web browser (Desktop / Chrome Android): entra in fullscreen nativo;
-    // il lock landscape viene avviato UNA sola volta dal listener fullscreenchange.
+    // Web browser (Desktop / Chrome Android): entra in fullscreen standard
+    // e blocca subito l'orientamento orizzontale dentro lo stesso gesto utente.
     let enteredNative = false;
     try {
       if (el.requestFullscreen) {
-        try {
-          await el.requestFullscreen({ navigationUI: 'hide' });
-        } catch {
-          await el.requestFullscreen();
-        }
+        await el.requestFullscreen();
         enteredNative = true;
       } else if (el.webkitRequestFullscreen) {
         await el.webkitRequestFullscreen();
@@ -817,6 +886,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     if (enteredNative) {
       setIsFullscreen(true);
+      await enterFullscreenLandscapeMode();
       return;
     }
 
@@ -944,7 +1014,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       className={
         isPseudoFullscreen
           ? 'group fixed inset-0 z-[100] h-[100dvh] w-[100vw] overflow-hidden bg-black'
-          : 'group relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080B]'
+          : isFullscreen
+            ? 'group relative h-full w-full overflow-hidden bg-black'
+            : 'group relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080B]'
       }
     >
       {/* Subtle Broadcast Studio Backdrop while loading or in standby */}
@@ -960,6 +1032,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Native HTML5 Video Element */}
       <video
         ref={videoRef}
+        autoPlay
         playsInline
         onClick={togglePlayPause}
         className="relative z-10 h-full w-full cursor-pointer object-contain"
